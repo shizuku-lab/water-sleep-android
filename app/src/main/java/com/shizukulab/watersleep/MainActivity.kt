@@ -4,13 +4,18 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.TimePickerDialog
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.text.InputType
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -26,15 +31,25 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+/**
+ * 水分・睡眠記録（Android単体版）
+ *
+ * - 起床スタートで1日を開始し、就寝ボタンで締める
+ * - 時間帯（既定2時間）ごとに目安量（既定300ml）を表示
+ * - 一口+20ml、量ボタン、カスタム量で記録
+ * - データは SharedPreferences に JSON で保存（端末内のみ）
+ */
 class MainActivity : Activity() {
+
+    // ---------- データモデル ----------
 
     data class Intake(val at: Long, var ml: Int)
 
     data class DayRecord(
-        val date: String,
+        val date: String,            // 起床日 yyyy-MM-dd
         var wakeAt: Long,
-        var bedAt: Long = 0L,
-        var sleepStartAt: Long = 0L,
+        var bedAt: Long = 0L,        // 0 = 未記録（記録中）
+        var sleepStartAt: Long = 0L, // 入眠の目安
         var goalMl: Int,
         val intakes: MutableList<Intake> = mutableListOf()
     ) {
@@ -49,8 +64,10 @@ class MainActivity : Activity() {
     )
 
     private var settings = Settings()
-    private var continueStaleDate: String? = null
-    private val days = mutableListOf<DayRecord>()
+    private var continueStaleDate: String? = null // 前日分を続けて記録する場合の日付
+    private val days = mutableListOf<DayRecord>() // 新しい順
+
+    // ---------- ライフサイクル ----------
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,6 +79,8 @@ class MainActivity : Activity() {
         super.onResume()
         render()
     }
+
+    // ---------- 保存 / 読み込み ----------
 
     private fun load() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -97,6 +116,7 @@ class MainActivity : Activity() {
             }
             days.sortByDescending { it.wakeAt }
         } catch (e: Exception) {
+            // 壊れたデータは無視して空から始める
         }
     }
 
@@ -129,11 +149,21 @@ class MainActivity : Activity() {
             .edit().putString(KEY_DATA, root.toString()).apply()
     }
 
+    // ---------- 状態ヘルパー ----------
+
+    /** 記録中（就寝未記録）の日。なければ null */
     private fun activeDay(): DayRecord? = days.firstOrNull { it.bedAt == 0L }
 
     private fun startDay() {
         val now = System.currentTimeMillis()
-        days.add(0, DayRecord(date = dateFmt.format(Date(now)), wakeAt = now, goalMl = settings.dailyGoalMl))
+        days.add(
+            0,
+            DayRecord(
+                date = dateFmt.format(Date(now)),
+                wakeAt = now,
+                goalMl = settings.dailyGoalMl
+            )
+        )
         save()
         render()
     }
@@ -146,6 +176,8 @@ class MainActivity : Activity() {
         render()
     }
 
+    // ---------- 画面描画 ----------
+
     private fun render() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -156,18 +188,26 @@ class MainActivity : Activity() {
             setBackgroundColor(C_BG)
             addView(root)
         }
+
+        // ヘッダー
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        header.addView(text("水分・睡眠記録", 22f, bold = true).apply {
+        header.addView(text("🍊 水分・睡眠記録", 24f, bold = true, color = C_ACCENT).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         header.addView(Button(this).apply {
             text = "設定"
-            styleOutline(this)
+                styleOutline(this)
             setPadding(dp(16), 0, dp(16), 0)
             setOnClickListener { showSettingsDialog() }
         })
         root.addView(header)
-        root.addView(text("目標 ${settings.dailyGoalMl} ml/日 · ${settings.slotMinutes}分ごとに ${settings.slotGoalMl} ml · 入眠まで約${settings.sleepLatencyMinutes}分", 13f, color = C_DIM))
+        root.addView(
+            text(
+                "目標 ${settings.dailyGoalMl} ml/日 · ${settings.slotMinutes}分ごとに ${settings.slotGoalMl} ml · 入眠まで約${settings.sleepLatencyMinutes}分",
+                13f, color = C_DIM
+            )
+        )
+
         val active = activeDay()
         val mainCard = card()
         root.addView(mainCard)
@@ -176,30 +216,47 @@ class MainActivity : Activity() {
             isStale(active) -> renderStale(mainCard, active)
             else -> renderActive(mainCard, active)
         }
+
         renderHistory(root)
         setContentView(scroll)
     }
 
+    /** 起床日が今日より前で、就寝が未記録のまま残っている */
     private fun isStale(day: DayRecord): Boolean =
         day.date < dateFmt.format(Date()) && day.date != continueStaleDate
 
     private fun renderStart(root: LinearLayout) {
         val last = days.firstOrNull()
         if (last != null && last.sleepStartAt > 0) {
-            root.addView(text("昨夜は ${timeFmt.format(Date(last.bedAt))} に就寝、入眠の目安は ${timeFmt.format(Date(last.sleepStartAt))} でした。", 15f).withTopMargin(16))
+            root.addView(
+                text(
+                    "昨夜は ${timeFmt.format(Date(last.bedAt))} に就寝、入眠の目安は ${timeFmt.format(Date(last.sleepStartAt))} でした。",
+                    15f
+                ).withTopMargin(16)
+            )
             root.addView(Button(this).apply {
                 text = "入眠時刻を調整する"
                 styleOutline(this)
                 setOnClickListener { adjustSleepStart(last) }
             })
         }
-        root.addView(text("起きたらスタートを押してください。そこから就寝まで、時間帯ごとの目安に沿って水分を記録できます。", 15f).withTopMargin(16))
+        root.addView(
+            text("起きたらスタートを押してください。そこから就寝まで、時間帯ごとの目安に沿って水分を記録できます。", 15f)
+                .withTopMargin(16)
+        )
+        root.addView(characterRow("おはよう！起きたらスタートしてね♪"))
         root.addView(bigButton("起床スタート") { startDay() })
     }
 
     private fun renderStale(root: LinearLayout, day: DayRecord) {
-        root.addView(text("${day.date} の起床の記録が、就寝ボタンを押さないまま残っています（合計 ${day.totalMl()} ml）。", 15f).withTopMargin(16))
+        root.addView(
+            text(
+                "${day.date} の起床の記録が、就寝ボタンを押さないまま残っています（合計 ${day.totalMl()} ml）。",
+                15f
+            ).withTopMargin(16)
+        )
         root.addView(bigButton("就寝を記録せずに締めて起床スタート") {
+            // 就寝時刻不明のまま締める（bedAt に起床時刻を入れ、入眠は未記録扱い）
             day.bedAt = day.wakeAt
             day.sleepStartAt = 0L
             save()
@@ -207,7 +264,7 @@ class MainActivity : Activity() {
         })
         root.addView(Button(this).apply {
             text = "このまま記録を続ける"
-            styleOutline(this)
+                styleOutline(this)
             setOnClickListener { continueStaleDate = day.date; render() }
         })
     }
@@ -217,30 +274,63 @@ class MainActivity : Activity() {
         val slotMs = settings.slotMinutes * 60_000L
         val currentIdx = ((now - day.wakeAt) / slotMs).toInt().coerceAtLeast(0)
         val total = day.totalMl()
-        root.addView(text("${timeFmt.format(Date(day.wakeAt))} 起床 · 合計 $total / ${day.goalMl} ml", 18f, bold = true).withTopMargin(16))
+
+        // 合計と進捗
+        root.addView(
+            text("${timeFmt.format(Date(day.wakeAt))} 起床 · 合計 $total / ${day.goalMl} ml", 18f, bold = true)
+                .withTopMargin(16)
+        )
         root.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = day.goalMl
             progress = total.coerceAtMost(day.goalMl)
             progressDrawable = LayerDrawable(
                 arrayOf(
                     rounded(C_BORDER, 999),
-                    ClipDrawable(rounded(C_ACCENT, 999), Gravity.START, ClipDrawable.HORIZONTAL)
+                    ClipDrawable(rounded(Color.parseColor("#29B6F6"), 999), Gravity.START, ClipDrawable.HORIZONTAL)
                 )
             ).apply {
                 setId(0, android.R.id.background)
                 setId(1, android.R.id.progress)
             }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(12)).apply { topMargin = dp(10) }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(12)
+            ).apply { topMargin = dp(10) }
         })
         val remain = day.goalMl - total
-        root.addView(text(if (remain > 0) "目標まであと $remain ml" else "目標達成です 🎉", 14f, color = C_DIM))
+        root.addView(
+            text(
+                if (remain > 0) "目標まであと $remain ml" else "目標達成です 🎉",
+                14f, color = C_DIM
+            )
+        )
+
+        root.addView(characterRow(when {
+            remain <= 0 -> "目標達成！すごいね🎉"
+            total == 0 -> "おはよう！ひと口どうぞ♪"
+            total * 2 >= day.goalMl -> "いいペース！あと半分だよ"
+            else -> "ひと口どうぞ♪ 無理しないでね"
+        }))
+
+        // 現在の時間帯の目安
         val slotStart = day.wakeAt + currentIdx * slotMs
         val slotEnd = slotStart + slotMs
         val slotDrunk = day.intakes.filter { it.at in slotStart until slotEnd }.sumOf { it.ml }
         val slotRemain = settings.slotGoalMl - slotDrunk
-        root.addView(text("いまの時間帯 ${timeFmt.format(Date(slotStart))}〜${timeFmt.format(Date(slotEnd))}：$slotDrunk / ${settings.slotGoalMl} ml" + if (slotRemain > 0) "（あと $slotRemain ml が目安）" else "（目安達成）", 15f).withTopMargin(12))
+        root.addView(
+            text(
+                "いまの時間帯 ${timeFmt.format(Date(slotStart))}〜${timeFmt.format(Date(slotEnd))}：" +
+                    "$slotDrunk / ${settings.slotGoalMl} ml" +
+                    if (slotRemain > 0) "（あと $slotRemain ml が目安）" else "（目安達成）",
+                15f
+            ).withTopMargin(12)
+        )
+
+        // 記録ボタン
         root.addView(bigButton("一口　+20 ml") { addIntake(20) })
-        root.addView(text("一口は約15〜20mlとして、20mlで記録します", 12f, color = C_DIM).apply { gravity = Gravity.CENTER })
+        root.addView(text("一口は約15〜20mlとして、20mlで記録します", 12f, color = C_DIM).apply {
+            gravity = Gravity.CENTER
+        })
+
         val amounts = listOf(50, 100, 150, 200, 250)
         var row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         amounts.forEachIndexed { i, ml ->
@@ -259,10 +349,14 @@ class MainActivity : Activity() {
             })
         }
         root.addView(row)
+
+        // カスタム量
         val customRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
         }
         val customInput = EditText(this).apply {
             hint = "その他の量"
@@ -287,6 +381,7 @@ class MainActivity : Activity() {
             }
         })
         root.addView(customRow)
+
         if (day.intakes.isNotEmpty()) {
             root.addView(Button(this).apply {
                 text = "直前の記録を取り消す（${day.intakes.last().ml} ml）"
@@ -299,6 +394,8 @@ class MainActivity : Activity() {
                 }
             })
         }
+
+        // 時間帯ごとの記録（タップで合計を修正）
         root.addView(text("時間帯ごとの記録", 17f, bold = true).withTopMargin(20))
         root.addView(text("時間帯をタップすると、その時間帯の合計量を修正できます", 12f, color = C_DIM))
         val slotCount = (currentIdx + 1).coerceAtMost(24)
@@ -306,7 +403,9 @@ class MainActivity : Activity() {
             val start = day.wakeAt + i * slotMs
             val end = start + slotMs
             val drunk = day.intakes.filter { it.at in start until end }.sumOf { it.ml }
-            val label = "${timeFmt.format(Date(start))}〜${timeFmt.format(Date(end))}" + (if (i == currentIdx) "　いま" else "") + "　$drunk / ${settings.slotGoalMl} ml"
+            val label = "${timeFmt.format(Date(start))}〜${timeFmt.format(Date(end))}" +
+                (if (i == currentIdx) "　いま" else "") +
+                "　$drunk / ${settings.slotGoalMl} ml"
             root.addView(Button(this).apply {
                 text = label
                 styleSlot(this, i == currentIdx)
@@ -315,12 +414,18 @@ class MainActivity : Activity() {
                 setOnClickListener { editSlotTotal(day, start, end, drunk) }
             })
         }
+
+        // 今日の記録一覧
         if (day.intakes.isNotEmpty()) {
             root.addView(text("今日の記録", 17f, bold = true).withTopMargin(20))
             for (intake in day.intakes.asReversed()) {
-                root.addView(text("${timeFmt.format(Date(intake.at))}　${intake.ml} ml", 15f))
+                root.addView(
+                    text("${timeFmt.format(Date(intake.at))}　${intake.ml} ml", 15f)
+                )
             }
         }
+
+        // 就寝
         root.addView(bigButton("就寝", C_BED) {
             val t = System.currentTimeMillis()
             day.bedAt = t
@@ -328,7 +433,71 @@ class MainActivity : Activity() {
             save()
             render()
         })
-        root.addView(text("押した時刻から約${settings.sleepLatencyMinutes}分後を入眠の目安として記録します。実際の入眠時刻は翌日に調整できます。", 12f, color = C_DIM).apply { gravity = Gravity.CENTER })
+        root.addView(
+            text(
+                "押した時刻から約${settings.sleepLatencyMinutes}分後を入眠の目安として記録します。実際の入眠時刻は翌日に調整できます。",
+                12f, color = C_DIM
+            ).apply { gravity = Gravity.CENTER }
+        )
+    }
+
+
+    private fun characterRow(message: String): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+        }
+        row.addView(ShizukuView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(96), dp(104))
+        })
+        row.addView(text(message, 16f, bold = true).apply {
+            background = rounded(Color.WHITE, 16, C_BORDER)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) }
+        })
+        return row
+    }
+
+    /** しずくちゃん：水滴＋ナイトキャップ（横バーは帽子のつば） */
+    class ShizukuView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat(); val h = height.toFloat()
+            val cx = w / 2f
+            // 水滴
+            val drop = Path().apply {
+                moveTo(cx, h * 0.30f)
+                cubicTo(cx + w * 0.34f, h * 0.58f, cx + w * 0.36f, h * 0.72f, cx + w * 0.30f, h * 0.84f)
+                cubicTo(cx + w * 0.20f, h * 0.98f, cx - w * 0.20f, h * 0.98f, cx - w * 0.30f, h * 0.84f)
+                cubicTo(cx - w * 0.36f, h * 0.72f, cx - w * 0.34f, h * 0.58f, cx, h * 0.30f)
+                close()
+            }
+            paint.style = Paint.Style.FILL; paint.color = Color.parseColor("#29B6F6")
+            canvas.drawPath(drop, paint)
+            // ナイトキャップ（三角＋つば＋ポンポン）
+            val cap = Path().apply {
+                moveTo(cx - w * 0.22f, h * 0.40f); lineTo(cx + w * 0.26f, h * 0.10f); lineTo(cx + w * 0.18f, h * 0.29f); close()
+            }
+            paint.color = Color.parseColor("#5B5BD6"); canvas.drawPath(cap, paint)
+            paint.color = Color.parseColor("#8B8BF0")
+            canvas.save()
+            canvas.rotate(-16.6f, cx, h * 0.345f)
+            canvas.drawRoundRect(RectF(cx - w * 0.24f, h * 0.32f, cx + w * 0.20f, h * 0.40f), h * 0.04f, h * 0.04f, paint)
+            canvas.restore()
+            paint.color = Color.parseColor("#FFD54F")
+            canvas.drawCircle(cx + w * 0.28f, h * 0.10f, w * 0.07f, paint)
+            // 顔
+            paint.color = Color.parseColor("#12303F")
+            canvas.drawCircle(cx - w * 0.13f, h * 0.68f, w * 0.035f, paint)
+            canvas.drawCircle(cx + w * 0.13f, h * 0.68f, w * 0.035f, paint)
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = w * 0.03f; paint.strokeCap = Paint.Cap.ROUND
+            canvas.drawArc(RectF(cx - w * 0.10f, h * 0.68f, cx + w * 0.10f, h * 0.84f), 20f, 140f, false, paint)
+            paint.style = Paint.Style.FILL; paint.color = Color.parseColor("#FFCC99")
+            canvas.drawCircle(cx - w * 0.22f, h * 0.76f, w * 0.055f, paint)
+            canvas.drawCircle(cx + w * 0.22f, h * 0.76f, w * 0.055f, paint)
+        }
     }
 
     private fun renderHistory(root: LinearLayout) {
@@ -341,18 +510,25 @@ class MainActivity : Activity() {
             sb.append("\n${timeFmt.format(Date(day.wakeAt))} 起床")
             if (day.bedAt > day.wakeAt) {
                 sb.append(" · ${timeFmt.format(Date(day.bedAt))} 就寝")
-                if (day.sleepStartAt > 0) sb.append(" · 入眠 ${timeFmt.format(Date(day.sleepStartAt))}")
+                if (day.sleepStartAt > 0) {
+                    sb.append(" · 入眠 ${timeFmt.format(Date(day.sleepStartAt))}")
+                }
             } else {
                 sb.append(" · 就寝 未記録")
             }
             root.addView(text(sb.toString(), 14f).apply {
                 background = rounded(C_SURFACE, 12, C_BORDER)
                 setPadding(dp(14), dp(14), dp(14), dp(14))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
             })
         }
     }
 
+    // ---------- ダイアログ ----------
+
+    /** 時間帯の合計量を修正する（差分を1件の記録として調整） */
     private fun editSlotTotal(day: DayRecord, start: Long, end: Long, currentTotal: Int) {
         val input = EditText(this).apply {
             styleInput(this)
@@ -366,6 +542,7 @@ class MainActivity : Activity() {
             .setPositiveButton("保存") { _, _ ->
                 val target = input.text.toString().toIntOrNull() ?: return@setPositiveButton
                 if (target < 0) return@setPositiveButton
+                // その時間帯の記録を消して、合計1件に置き換える
                 day.intakes.removeAll { it.at in start until end }
                 if (target > 0) {
                     val at = minOf(System.currentTimeMillis(), end - 1).coerceAtLeast(start)
@@ -383,18 +560,25 @@ class MainActivity : Activity() {
         val cal = Calendar.getInstance().apply {
             timeInMillis = if (day.sleepStartAt > 0) day.sleepStartAt else System.currentTimeMillis()
         }
-        TimePickerDialog(this, { _, hour, minute ->
-            val c = Calendar.getInstance().apply {
-                timeInMillis = day.bedAt
-                set(Calendar.HOUR_OF_DAY, hour)
-                set(Calendar.MINUTE, minute)
-                set(Calendar.SECOND, 0)
-            }
-            if (c.timeInMillis < day.bedAt) c.add(Calendar.DAY_OF_YEAR, 1)
-            day.sleepStartAt = c.timeInMillis
-            save()
-            render()
-        }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), true).show()
+        TimePickerDialog(
+            this,
+            { _, hour, minute ->
+                val c = Calendar.getInstance().apply {
+                    timeInMillis = day.bedAt
+                    set(Calendar.HOUR_OF_DAY, hour)
+                    set(Calendar.MINUTE, minute)
+                    set(Calendar.SECOND, 0)
+                }
+                // 就寝より前になったら翌日扱い
+                if (c.timeInMillis < day.bedAt) c.add(Calendar.DAY_OF_YEAR, 1)
+                day.sleepStartAt = c.timeInMillis
+                save()
+                render()
+            },
+            cal.get(Calendar.HOUR_OF_DAY),
+            cal.get(Calendar.MINUTE),
+            true
+        ).show()
     }
 
     private fun showSettingsDialog() {
@@ -416,20 +600,28 @@ class MainActivity : Activity() {
         val slotMinInput = field("時間帯の長さ（分）", settings.slotMinutes)
         val slotGoalInput = field("時間帯ごとの目安量（ml）", settings.slotGoalMl)
         val latencyInput = field("就寝から入眠までの目安（分）", settings.sleepLatencyMinutes)
+
         AlertDialog.Builder(this)
             .setTitle("設定")
             .setView(layout)
             .setPositiveButton("保存") { _, _ ->
-                settings.dailyGoalMl = goalInput.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: settings.dailyGoalMl
-                settings.slotMinutes = slotMinInput.text.toString().toIntOrNull()?.coerceIn(10, 720) ?: settings.slotMinutes
-                settings.slotGoalMl = slotGoalInput.text.toString().toIntOrNull()?.coerceAtLeast(1) ?: settings.slotGoalMl
-                settings.sleepLatencyMinutes = latencyInput.text.toString().toIntOrNull()?.coerceIn(0, 600) ?: settings.sleepLatencyMinutes
+                settings.dailyGoalMl = goalInput.text.toString().toIntOrNull()?.coerceAtLeast(1)
+                    ?: settings.dailyGoalMl
+                settings.slotMinutes = slotMinInput.text.toString().toIntOrNull()?.coerceIn(10, 720)
+                    ?: settings.slotMinutes
+                settings.slotGoalMl = slotGoalInput.text.toString().toIntOrNull()?.coerceAtLeast(1)
+                    ?: settings.slotGoalMl
+                settings.sleepLatencyMinutes =
+                    latencyInput.text.toString().toIntOrNull()?.coerceIn(0, 600)
+                        ?: settings.sleepLatencyMinutes
                 save()
                 render()
             }
             .setNegativeButton("キャンセル", null)
             .show()
     }
+
+    // ---------- UIヘルパー（Web版CSSのパレットに合わせたライト固定テーマ） ----------
 
     private fun rounded(fill: Int, radiusDp: Int, strokeColor: Int? = null, strokeDp: Int = 1): GradientDrawable =
         GradientDrawable().apply {
@@ -443,7 +635,9 @@ class MainActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         background = rounded(C_SURFACE, 16, C_BORDER)
         setPadding(dp(16), dp(16), dp(16), dp(16))
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(16) }
         elevation = dp(1).toFloat()
     }
 
@@ -468,7 +662,7 @@ class MainActivity : Activity() {
     }
 
     private fun styleAmount(b: Button) {
-        b.background = rounded(C_ACCENT_SOFT, 12)
+        b.background = rounded(Color.WHITE, 14, C_ACCENT)
         b.setTextColor(C_ACCENT)
         b.textSize = 15f
         b.setTypeface(b.typeface, android.graphics.Typeface.BOLD)
@@ -484,7 +678,9 @@ class MainActivity : Activity() {
         b.isAllCaps = false
         b.minHeight = dp(52)
         b.stateListAnimator = null
-        b.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+        b.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) }
     }
 
     private fun styleInput(e: EditText) {
@@ -495,6 +691,7 @@ class MainActivity : Activity() {
         e.minHeight = dp(48)
         e.setPadding(dp(12), dp(10), dp(12), dp(10))
     }
+
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -508,7 +705,9 @@ class MainActivity : Activity() {
         }
 
     private fun TextView.withTopMargin(marginDp: Int): TextView = apply {
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(marginDp) }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(marginDp) }
     }
 
     private fun bigButton(label: String, fill: Int = C_ACCENT, onClick: () -> Unit): Button =
@@ -517,19 +716,22 @@ class MainActivity : Activity() {
             stylePrimary(this, fill)
             textSize = 18f
             minHeight = dp(64)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
             setOnClickListener { onClick() }
         }
 
     companion object {
-        private val C_BG = Color.parseColor("#F4F8F9")
+        // Web版CSS変数（ライト）: --bg / --surface / --text / --dim / --border / --accent 等
+        private val C_BG = Color.parseColor("#FFF6E8")
         private val C_SURFACE = Color.parseColor("#FFFFFF")
-        private val C_TEXT = Color.parseColor("#16323A")
-        private val C_DIM = Color.parseColor("#5B7280")
-        private val C_BORDER = Color.parseColor("#DCE8EB")
-        private val C_ACCENT = Color.parseColor("#0E7490")
-        private val C_ACCENT_SOFT = Color.parseColor("#E0F0F4")
-        private val C_BED = Color.parseColor("#4F5FB0")
+        private val C_TEXT = Color.parseColor("#4A2A00")
+        private val C_DIM = Color.parseColor("#9A6B3F")
+        private val C_BORDER = Color.parseColor("#F5D9B8")
+        private val C_ACCENT = Color.parseColor("#F26D00")
+        private val C_ACCENT_SOFT = Color.parseColor("#FFFFFF")
+        private val C_BED = Color.parseColor("#4456A8")
         private const val PREFS = "water_sleep"
         private const val KEY_DATA = "data_v1"
         private val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.JAPAN)
