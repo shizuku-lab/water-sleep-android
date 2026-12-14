@@ -5,9 +5,12 @@ import android.app.AlertDialog
 import android.app.TimePickerDialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
-import android.text.InputType
 import android.view.Gravity
+import android.text.InputType
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -146,24 +149,32 @@ class MainActivity : Activity() {
     private fun render() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(32))
+            setPadding(dp(16), dp(16), dp(16), dp(48))
+            setBackgroundColor(C_BG)
         }
-        val scroll = ScrollView(this).apply { addView(root) }
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(C_BG)
+            addView(root)
+        }
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         header.addView(text("水分・睡眠記録", 22f, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         header.addView(Button(this).apply {
             text = "設定"
+            styleOutline(this)
+            setPadding(dp(16), 0, dp(16), 0)
             setOnClickListener { showSettingsDialog() }
         })
         root.addView(header)
-        root.addView(text("目標 ${settings.dailyGoalMl} ml/日 · ${settings.slotMinutes}分ごとに ${settings.slotGoalMl} ml · 入眠まで約${settings.sleepLatencyMinutes}分", 13f, color = Color.GRAY))
+        root.addView(text("目標 ${settings.dailyGoalMl} ml/日 · ${settings.slotMinutes}分ごとに ${settings.slotGoalMl} ml · 入眠まで約${settings.sleepLatencyMinutes}分", 13f, color = C_DIM))
         val active = activeDay()
+        val mainCard = card()
+        root.addView(mainCard)
         when {
-            active == null -> renderStart(root)
-            isStale(active) -> renderStale(root, active)
-            else -> renderActive(root, active)
+            active == null -> renderStart(mainCard)
+            isStale(active) -> renderStale(mainCard, active)
+            else -> renderActive(mainCard, active)
         }
         renderHistory(root)
         setContentView(scroll)
@@ -178,6 +189,7 @@ class MainActivity : Activity() {
             root.addView(text("昨夜は ${timeFmt.format(Date(last.bedAt))} に就寝、入眠の目安は ${timeFmt.format(Date(last.sleepStartAt))} でした。", 15f).withTopMargin(16))
             root.addView(Button(this).apply {
                 text = "入眠時刻を調整する"
+                styleOutline(this)
                 setOnClickListener { adjustSleepStart(last) }
             })
         }
@@ -195,6 +207,7 @@ class MainActivity : Activity() {
         })
         root.addView(Button(this).apply {
             text = "このまま記録を続ける"
+            styleOutline(this)
             setOnClickListener { continueStaleDate = day.date; render() }
         })
     }
@@ -208,16 +221,26 @@ class MainActivity : Activity() {
         root.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = day.goalMl
             progress = total.coerceAtMost(day.goalMl)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)).apply { topMargin = dp(6) }
+            progressDrawable = LayerDrawable(
+                arrayOf(
+                    rounded(C_BORDER, 999),
+                    ClipDrawable(rounded(C_ACCENT, 999), Gravity.START, ClipDrawable.HORIZONTAL)
+                )
+            ).apply {
+                setId(0, android.R.id.background)
+                setId(1, android.R.id.progress)
+            }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(12)).apply { topMargin = dp(10) }
         })
         val remain = day.goalMl - total
-        root.addView(text(if (remain > 0) "目標まであと $remain ml" else "目標達成です", 14f, color = Color.GRAY))
+        root.addView(text(if (remain > 0) "目標まであと $remain ml" else "目標達成です 🎉", 14f, color = C_DIM))
         val slotStart = day.wakeAt + currentIdx * slotMs
         val slotEnd = slotStart + slotMs
         val slotDrunk = day.intakes.filter { it.at in slotStart until slotEnd }.sumOf { it.ml }
         val slotRemain = settings.slotGoalMl - slotDrunk
         root.addView(text("いまの時間帯 ${timeFmt.format(Date(slotStart))}〜${timeFmt.format(Date(slotEnd))}：$slotDrunk / ${settings.slotGoalMl} ml" + if (slotRemain > 0) "（あと $slotRemain ml が目安）" else "（目安達成）", 15f).withTopMargin(12))
         root.addView(bigButton("一口　+20 ml") { addIntake(20) })
+        root.addView(text("一口は約15〜20mlとして、20mlで記録します", 12f, color = C_DIM).apply { gravity = Gravity.CENTER })
         val amounts = listOf(50, 100, 150, 200, 250)
         var row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         amounts.forEachIndexed { i, ml ->
@@ -227,14 +250,23 @@ class MainActivity : Activity() {
             }
             row.addView(Button(this).apply {
                 text = "$ml ml"
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                styleAmount(this)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                    topMargin = dp(8)
+                }
                 setOnClickListener { addIntake(ml) }
             })
         }
         root.addView(row)
-        val customRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val customRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) }
+        }
         val customInput = EditText(this).apply {
             hint = "その他の量"
+            styleInput(this)
             inputType = InputType.TYPE_CLASS_NUMBER
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -242,6 +274,9 @@ class MainActivity : Activity() {
         customRow.addView(text(" ml ", 15f))
         customRow.addView(Button(this).apply {
             text = "追加"
+            stylePrimary(this)
+            minHeight = dp(48)
+            setPadding(dp(20), 0, dp(20), 0)
             setOnClickListener {
                 val ml = customInput.text.toString().toIntOrNull()
                 if (ml == null || ml <= 0) {
@@ -255,6 +290,8 @@ class MainActivity : Activity() {
         if (day.intakes.isNotEmpty()) {
             root.addView(Button(this).apply {
                 text = "直前の記録を取り消す（${day.intakes.last().ml} ml）"
+                styleOutline(this)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) }
                 setOnClickListener {
                     day.intakes.removeAt(day.intakes.lastIndex)
                     save()
@@ -263,7 +300,7 @@ class MainActivity : Activity() {
             })
         }
         root.addView(text("時間帯ごとの記録", 17f, bold = true).withTopMargin(20))
-        root.addView(text("時間帯をタップすると、その時間帯の合計量を修正できます", 12f, color = Color.GRAY))
+        root.addView(text("時間帯をタップすると、その時間帯の合計量を修正できます", 12f, color = C_DIM))
         val slotCount = (currentIdx + 1).coerceAtMost(24)
         for (i in 0 until slotCount) {
             val start = day.wakeAt + i * slotMs
@@ -272,7 +309,9 @@ class MainActivity : Activity() {
             val label = "${timeFmt.format(Date(start))}〜${timeFmt.format(Date(end))}" + (if (i == currentIdx) "　いま" else "") + "　$drunk / ${settings.slotGoalMl} ml"
             root.addView(Button(this).apply {
                 text = label
+                styleSlot(this, i == currentIdx)
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(12), 0, dp(12), 0)
                 setOnClickListener { editSlotTotal(day, start, end, drunk) }
             })
         }
@@ -282,14 +321,14 @@ class MainActivity : Activity() {
                 root.addView(text("${timeFmt.format(Date(intake.at))}　${intake.ml} ml", 15f))
             }
         }
-        root.addView(bigButton("就寝") {
+        root.addView(bigButton("就寝", C_BED) {
             val t = System.currentTimeMillis()
             day.bedAt = t
             day.sleepStartAt = t + settings.sleepLatencyMinutes * 60_000L
             save()
             render()
         })
-        root.addView(text("押した時刻から約${settings.sleepLatencyMinutes}分後を入眠の目安として記録します。実際の入眠時刻は翌日に調整できます。", 12f, color = Color.GRAY).apply { gravity = Gravity.CENTER })
+        root.addView(text("押した時刻から約${settings.sleepLatencyMinutes}分後を入眠の目安として記録します。実際の入眠時刻は翌日に調整できます。", 12f, color = C_DIM).apply { gravity = Gravity.CENTER })
     }
 
     private fun renderHistory(root: LinearLayout) {
@@ -306,12 +345,17 @@ class MainActivity : Activity() {
             } else {
                 sb.append(" · 就寝 未記録")
             }
-            root.addView(text(sb.toString(), 14f).withTopMargin(10))
+            root.addView(text(sb.toString(), 14f).apply {
+                background = rounded(C_SURFACE, 12, C_BORDER)
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            })
         }
     }
 
     private fun editSlotTotal(day: DayRecord, start: Long, end: Long, currentTotal: Int) {
         val input = EditText(this).apply {
+            styleInput(this)
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(currentTotal.toString())
             setSelection(text.length)
@@ -361,6 +405,7 @@ class MainActivity : Activity() {
         fun field(label: String, value: Int): EditText {
             layout.addView(text(label, 14f))
             val input = EditText(this).apply {
+                styleInput(this)
                 inputType = InputType.TYPE_CLASS_NUMBER
                 setText(value.toString())
             }
@@ -386,12 +431,78 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun rounded(fill: Int, radiusDp: Int, strokeColor: Int? = null, strokeDp: Int = 1): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(fill)
+            if (strokeColor != null) setStroke(dp(strokeDp), strokeColor)
+        }
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(C_SURFACE, 16, C_BORDER)
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) }
+        elevation = dp(1).toFloat()
+    }
+
+    private fun stylePrimary(b: Button, fill: Int = C_ACCENT) {
+        b.background = rounded(fill, 14)
+        b.setTextColor(Color.WHITE)
+        b.textSize = 17f
+        b.setTypeface(b.typeface, android.graphics.Typeface.BOLD)
+        b.isAllCaps = false
+        b.minHeight = dp(56)
+        b.stateListAnimator = null
+    }
+
+    private fun styleOutline(b: Button) {
+        b.background = rounded(C_SURFACE, 999, C_ACCENT)
+        b.setTextColor(C_ACCENT)
+        b.textSize = 14f
+        b.setTypeface(b.typeface, android.graphics.Typeface.BOLD)
+        b.isAllCaps = false
+        b.minHeight = dp(40)
+        b.stateListAnimator = null
+    }
+
+    private fun styleAmount(b: Button) {
+        b.background = rounded(C_ACCENT_SOFT, 12)
+        b.setTextColor(C_ACCENT)
+        b.textSize = 15f
+        b.setTypeface(b.typeface, android.graphics.Typeface.BOLD)
+        b.isAllCaps = false
+        b.minHeight = dp(56)
+        b.stateListAnimator = null
+    }
+
+    private fun styleSlot(b: Button, current: Boolean) {
+        b.background = rounded(C_SURFACE, 12, if (current) C_ACCENT else C_BORDER, if (current) 2 else 1)
+        b.setTextColor(C_TEXT)
+        b.textSize = 14f
+        b.isAllCaps = false
+        b.minHeight = dp(52)
+        b.stateListAnimator = null
+        b.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+    }
+
+    private fun styleInput(e: EditText) {
+        e.background = rounded(C_SURFACE, 10, C_BORDER)
+        e.setTextColor(C_TEXT)
+        e.setHintTextColor(C_DIM)
+        e.textSize = 16f
+        e.minHeight = dp(48)
+        e.setPadding(dp(12), dp(10), dp(12), dp(10))
+    }
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun text(s: String, sizeSp: Float, bold: Boolean = false, color: Int = Color.BLACK): TextView =
+    private fun text(s: String, sizeSp: Float, bold: Boolean = false, color: Int = C_TEXT): TextView =
         TextView(this).apply {
             text = s
             textSize = sizeSp
+            setLineSpacing(0f, 1.15f)
             setTextColor(color)
             if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
@@ -400,9 +511,10 @@ class MainActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(marginDp) }
     }
 
-    private fun bigButton(label: String, onClick: () -> Unit): Button =
+    private fun bigButton(label: String, fill: Int = C_ACCENT, onClick: () -> Unit): Button =
         Button(this).apply {
             text = label
+            stylePrimary(this, fill)
             textSize = 18f
             minHeight = dp(64)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) }
@@ -410,6 +522,14 @@ class MainActivity : Activity() {
         }
 
     companion object {
+        private val C_BG = Color.parseColor("#F4F8F9")
+        private val C_SURFACE = Color.parseColor("#FFFFFF")
+        private val C_TEXT = Color.parseColor("#16323A")
+        private val C_DIM = Color.parseColor("#5B7280")
+        private val C_BORDER = Color.parseColor("#DCE8EB")
+        private val C_ACCENT = Color.parseColor("#0E7490")
+        private val C_ACCENT_SOFT = Color.parseColor("#E0F0F4")
+        private val C_BED = Color.parseColor("#4F5FB0")
         private const val PREFS = "water_sleep"
         private const val KEY_DATA = "data_v1"
         private val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.JAPAN)
