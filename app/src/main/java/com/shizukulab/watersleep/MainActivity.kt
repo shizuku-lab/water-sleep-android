@@ -12,6 +12,9 @@ import android.graphics.RectF
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.os.Bundle
 import android.view.Gravity
 import android.text.InputType
@@ -64,6 +67,7 @@ class MainActivity : Activity() {
     )
 
     private var settings = Settings()
+    private var pendingBounce = false
     private var continueStaleDate: String? = null // 前日分を続けて記録する場合の日付
     private val days = mutableListOf<DayRecord>() // 新しい順
 
@@ -171,7 +175,10 @@ class MainActivity : Activity() {
     private fun addIntake(ml: Int) {
         val day = activeDay() ?: return
         if (ml <= 0) return
+        val before = day.totalMl()
         day.intakes.add(Intake(System.currentTimeMillis(), ml))
+        pendingBounce = true
+        if (before < day.goalMl && day.totalMl() >= day.goalMl) playFanfare() else playPlop()
         save()
         render()
     }
@@ -442,6 +449,42 @@ class MainActivity : Activity() {
     }
 
 
+
+    // ---------- SE（音源ファイルなし・合成） ----------
+    private fun playTone(freqStart: Double, freqEnd: Double, durationMs: Int, volume: Double = 0.5) {
+        Thread {
+            try {
+                val sampleRate = 44100
+                val count = sampleRate * durationMs / 1000
+                val buffer = ShortArray(count)
+                var phase = 0.0
+                for (i in 0 until count) {
+                    val t = i.toDouble() / count
+                    val freq = freqStart + (freqEnd - freqStart) * t
+                    phase += 2 * Math.PI * freq / sampleRate
+                    val env = (1 - t) * (1 - t)
+                    buffer[i] = (Math.sin(phase) * env * volume * Short.MAX_VALUE).toInt().toShort()
+                }
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                    .setBufferSizeInBytes(buffer.size * 2)
+                    .build()
+                track.write(buffer, 0, buffer.size)
+                track.play()
+                Thread.sleep(durationMs.toLong() + 50)
+                track.release()
+            } catch (e: Exception) { }
+        }.start()
+    }
+
+    private fun playPlop() = playTone(700.0, 280.0, 180)
+    private fun playFanfare() {
+        playTone(523.0, 523.0, 160)
+        android.os.Handler(mainLooper).postDelayed({ playTone(659.0, 659.0, 160) }, 140)
+        android.os.Handler(mainLooper).postDelayed({ playTone(784.0, 1047.0, 320) }, 280)
+    }
+
     private fun characterRow(message: String): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -450,6 +493,14 @@ class MainActivity : Activity() {
         }
         row.addView(ShizukuView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(96), dp(104))
+            if (pendingBounce) {
+                pendingBounce = false
+                post {
+                    scaleX = 1.18f; scaleY = 0.82f
+                    animate().scaleX(1f).scaleY(1f).setDuration(550)
+                        .setInterpolator(android.view.animation.OvershootInterpolator(3.5f)).start()
+                }
+            }
         })
         row.addView(text(message, 16f, bold = true).apply {
             background = rounded(Color.WHITE, 16, C_BORDER)
