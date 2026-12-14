@@ -79,6 +79,8 @@ class MainActivity : Activity() {
         render()
     }
 
+    override fun onDestroy() { bgmOn = false; bgmThread?.interrupt(); super.onDestroy() }
+
     override fun onResume() {
         super.onResume()
         render()
@@ -200,6 +202,12 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         header.addView(text("🍊 水分・睡眠記録", 24f, bold = true, color = C_ACCENT).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        header.addView(Button(this).apply {
+            text = if (bgmOn) "♪ ON" else "♪ OFF"
+            styleOutline(this)
+            setPadding(dp(12), 0, dp(12), 0)
+            setOnClickListener { toggleBgm() }
         })
         header.addView(Button(this).apply {
             text = "設定"
@@ -478,11 +486,50 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun playPlop() = playTone(700.0, 280.0, 180)
+    private fun playPlop() {
+        // 候補3：軽く弾けるピチピチ（エコー付き）
+        for (e in 0 until 5) {
+            android.os.Handler(mainLooper).postDelayed({
+                playTone(1200.0, 900.0, 180, 0.6 * Math.pow(0.55, e.toDouble()))
+            }, e * 90L)
+        }
+    }
     private fun playFanfare() {
-        playTone(523.0, 523.0, 160)
-        android.os.Handler(mainLooper).postDelayed({ playTone(659.0, 659.0, 160) }, 140)
-        android.os.Handler(mainLooper).postDelayed({ playTone(784.0, 1047.0, 320) }, 280)
+        val notes = listOf(523.25, 659.25, 783.99, 1046.5)
+        notes.forEachIndexed { i, f ->
+            android.os.Handler(mainLooper).postDelayed({ playTone(f, f, 500, 0.28) }, i * 160L)
+        }
+        listOf(523.25, 659.25, 783.99, 1046.5, 1318.5).forEach { f ->
+            android.os.Handler(mainLooper).postDelayed({ playTone(f, f, 1400, 0.16) }, 680L)
+        }
+    }
+
+    // ---------- BGM（軽快ループ・合成） ----------
+    private var bgmOn = false
+    private var bgmThread: Thread? = null
+    private fun toggleBgm() {
+        bgmOn = !bgmOn
+        if (bgmOn) startBgm() else bgmThread?.interrupt()
+        render()
+    }
+    private fun startBgm() {
+        bgmThread = Thread {
+            val beatMs = 455L // 132 BPM
+            val melody = listOf(72,76,79,76,81,79,76,72,74,77,81,77,79,79,76,76,72,76,79,84,81,79,76,74,72,72,0,0)
+            val bass = listOf(48,55,53,55,50,57,55,55,48,55,53,55,50,57,55,55,48,55,53,55,50,57,55,55,48,55,53,55)
+            try {
+                while (bgmOn && !Thread.currentThread().isInterrupted) {
+                    for (i in melody.indices) {
+                        if (!bgmOn) break
+                        val m = melody[i]
+                        if (m > 0) playTone(440.0 * Math.pow(2.0, (m - 69) / 12.0), 440.0 * Math.pow(2.0, (m - 69) / 12.0), 430, 0.16)
+                        val b = bass[i]
+                        playTone(440.0 * Math.pow(2.0, (b - 69) / 12.0), 440.0 * Math.pow(2.0, (b - 69) / 12.0), 410, 0.08)
+                        Thread.sleep(beatMs)
+                    }
+                }
+            } catch (e: InterruptedException) { }
+        }.apply { start() }
     }
 
     private fun characterRow(message: String): LinearLayout {
